@@ -1,5 +1,7 @@
 # QQ群邀请统计 · astrbot_plugin_Group_Invitation
 
+> 作者：Nanyi（插件 ID：`Nanyi/astrbot_plugin_Group_Invitation`）
+>
 > 本项目基于 [bvzrays/astrbot_plugin_invitecount](https://github.com/bvzrays/astrbot_plugin_invitecount) 修复而来，遵循原项目 **GNU AGPL-3.0** 许可证。
 > **修改说明（2026-12-18）**：修复了 `/邀请排行` 等界面只显示 QQ 号、不显示群昵称/群名片的问题；修复图片卡片输出近乎白底、自定义背景不生效的问题；并做了健壮性与代码清理优化。
 

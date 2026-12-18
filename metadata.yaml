@@ -2,14 +2,14 @@ name: astrbot_plugin_Group_Invitation
 display_name: QQ群邀请统计
 desc: QQ 群邀请统计插件，支持邀请查询、排行、奖励展示、管理员重置，昵称显示与图片卡片渲染已优化。
 version: "1.1.2"
-author: BUGAndANNs
+author: Nanyi
 repo: https://github.com/BUGAndANNs/astrbot_plugin_Group_Invitation
 category: utility
 tags:
   - 群管理
   - 邀请统计
   - QQ
-social_link: https://github.com/BUGAndANNs
+social_link: https://github.com/Nanyi
 contributors:
   - name: bvzrays
     contact:
