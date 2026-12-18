@@ -30,7 +30,7 @@ v1.1.1 起：
 - 内置 5 套鲜明渐变主题（`aurora` 蓝紫 / `ocean` 青蓝 / `sunset` 橙粉 / `forest` 青绿 / `classic` 原浅色），默认 `aurora`，在 WebUI 的 `card_theme` 里切换；
 - 卡片内层透明度降到 72%~80%，让底色真正透出来；截图页面本身也铺同色背景，四周不再有白边。
 
-想用自己的图：把 1:1 或横版图片放进 `data/plugin-data/invitecount_images/`，插件会随机选一张铺满卡片；此时 `card_theme` 不生效。
+想用自己的图：把 1:1 或横版图片放进 `data/plugin_data/astrbot_plugin_Group_Invitation/invitecount_images/`，插件会随机选一张铺满卡片；此时 `card_theme` 不生效。旧目录 `data/plugin-data/invitecount_images/` 仍会读取，方便平滑迁移。
 
 ---
 
@@ -41,6 +41,7 @@ v1.1.1 起：
 - 图片卡片对群昵称、QQ 号、邀请人等动态文本做 HTML 转义，避免昵称里含 `<`、`&` 时卡片渲染错位；并指定中文字体族，减少方块字。
 - `/我的邀请` 不再改写 `event.message_str`，避免污染后续处理器/LLM 的输入。
 - 清理未使用的模块级数据路径与死代码，减少启动时的无用文件操作。
+- 数据文件路径改为规范的 `data/plugin_data/astrbot_plugin_Group_Invitation/`，自动迁移旧版扁平文件且保留原件。
 
 ---
 
@@ -87,7 +88,7 @@ v1.1.1 起：
 | `card_theme` | 卡片配色：`aurora` / `ocean` / `sunset` / `forest` / `classic` | `aurora` |
 | `storage_scope` | `group` / `user` / `global` | `global` |
 
-数据保存在 `data/plugin-data/invitecount.json`（沿用原文件名，升级不丢数据）；自定义背景放 `data/plugin-data/invitecount_images/`。
+数据保存在 `data/plugin_data/astrbot_plugin_Group_Invitation/invite_data.json`（符合 AstrBot 插件数据目录规范）。从旧版 `data/plugin-data/invitecount.json` 升级时会自动一次性迁移到新路径，旧文件保留不删除，可用于回滚；自定义背景放 `data/plugin_data/astrbot_plugin_Group_Invitation/invitecount_images/`。
 
 ---
 
@@ -95,6 +96,7 @@ v1.1.1 起：
 
 - `py -3 tests/test_nickname.py`：昵称多路径解析、旧缓存刷新、排行榜显示与内存缓存
 - `py -3 tests/test_card_theme.py`：渐变主题、base64 背景图、卡片 CSS 注入
+- `py -3 tests/test_data_path.py`：规范数据路径、旧数据迁移、旧背景图目录兼容
 
 均无需启动 AstrBot。
 

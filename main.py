@@ -11,32 +11,41 @@ import astrbot.api.message_components as Comp
 from astrbot.api.message_components import At
 import random
 
-def get_global_plugin_data_file(context):
-    """
-    返回主 data/plugin-data/invitecount.json 路径（与 plugins 并列，支持多环境）
-    """
-    # 推荐优先用 context.data_dir
+PLUGIN_NAME = "astrbot_plugin_Group_Invitation"
+
+
+def _get_data_root(context):
+    """定位 AstrBot 的 data 目录：优先 context.data_dir，否则向上递归查找。"""
     base = getattr(context, 'data_dir', None)
     if base and os.path.isdir(base):
-        root = base
-    else:
-        # 向上递归找 'data' 目录
-        now = os.path.abspath(os.path.dirname(__file__))
-        while True:
-            if os.path.basename(now) == 'data':
-                root = now
-                break
-            parent = os.path.dirname(now)
-            if parent == now:
-                # 极端情况 fallback
-                root = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../data'))
-                break
-            now = parent
-    plugin_data_dir = os.path.join(root, 'plugin-data')
-    os.makedirs(plugin_data_dir, exist_ok=True)
-    return os.path.join(plugin_data_dir, 'invitecount.json')
+        return base
+    now = os.path.abspath(os.path.dirname(__file__))
+    while True:
+        if os.path.basename(now) == 'data':
+            return now
+        parent = os.path.dirname(now)
+        if parent == now:
+            return os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../data'))
+        now = parent
 
-@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.3",
+
+def get_global_plugin_data_file(context):
+    """新版规范路径：data/plugin_data/<plugin_name>/invite_data.json"""
+    plugin_data_dir = os.path.join(_get_data_root(context), 'plugin_data', PLUGIN_NAME)
+    os.makedirs(plugin_data_dir, exist_ok=True)
+    return os.path.join(plugin_data_dir, 'invite_data.json')
+
+
+def get_legacy_data_file(context):
+    """旧版扁平路径：data/plugin-data/invitecount.json（仅用于一次性迁移）"""
+    return os.path.join(_get_data_root(context), 'plugin-data', 'invitecount.json')
+
+
+def get_legacy_bgimg_folder(context):
+    """旧版背景图目录：data/plugin-data/invitecount_images（只读兼容）"""
+    return os.path.join(_get_data_root(context), 'plugin-data', 'invitecount_images')
+
+@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.4",
           repo="https://github.com/BUGAndANNs/astrbot_plugin_Group_Invitation")
 class InviteQueryPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
@@ -53,13 +62,26 @@ class InviteQueryPlugin(Star):
         logger.info(f"[invite] 数据文件: {self.data_file}，当前记录数: {len(self.invite_data)}")
 
     def load_data(self):
-        # 数据文件加载
+        # 新路径优先
         if os.path.exists(self.data_file):
             try:
                 with open(self.data_file, "r", encoding="utf-8") as f:
                     return json.load(f)
             except Exception as e:
                 logger.error(f"加载邀请数据失败：{e}")
+        # 一次性迁移旧版扁平文件到 plugin_data/<plugin_name>/ 下，不删除旧文件，便于回滚
+        legacy = get_legacy_data_file(self.context)
+        if os.path.exists(legacy):
+            try:
+                with open(legacy, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    with open(self.data_file, "w", encoding="utf-8") as f:
+                        json.dump(data, f, ensure_ascii=False, indent=2, default=str)
+                    logger.info(f"[invite] 已迁移旧版数据 {legacy} -> {self.data_file}（旧文件保留）")
+                    return data
+            except Exception as e:
+                logger.error(f"迁移旧版邀请数据失败：{e}")
         return {}
 
     def save(self):
@@ -70,17 +92,19 @@ class InviteQueryPlugin(Star):
             logger.error(f"保存邀请数据失败：{e}")
 
     def get_random_bgimg_path(self):
-        """自动查找 plugin-data/invitecount_images/ 下背景，返回一个本地文件或None"""
+        """优先查新路径 plugin_data/<plugin_name>/invitecount_images/，兼容旧目录。"""
         folder = os.path.join(os.path.dirname(self.data_file), 'invitecount_images')
-        if not os.path.exists(folder):
-            try:
-                os.makedirs(folder, exist_ok=True)
-            except Exception:
-                return None
-        imgs = [f for f in os.listdir(folder) if f.lower().endswith(('.png','.jpg','.jpeg','.webp'))]
-        if not imgs:
-            return None
-        return os.path.join(folder, random.choice(imgs))
+        candidates = [folder, get_legacy_bgimg_folder(self.context)]
+        for path in candidates:
+            if os.path.isdir(path):
+                imgs = [f for f in os.listdir(path) if f.lower().endswith(('.png', '.jpg', '.jpeg', '.webp'))]
+                if imgs:
+                    return os.path.join(path, random.choice(imgs))
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except Exception:
+            pass
+        return None
 
     @staticmethod
     def _fix_mojibake(text: str) -> str:
