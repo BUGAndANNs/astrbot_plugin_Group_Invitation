@@ -19,6 +19,12 @@
     "type": "bool",
     "default": false
   },
+  "card_theme": {
+    "description": "图片卡片配色主题（放自定义背景图时以背景图为准）",
+    "type": "string",
+    "options": ["aurora", "ocean", "sunset", "forest", "classic"],
+    "default": "aurora"
+  },
   "storage_scope": {
     "description": "数据统计作用域（group=按群，user=按用户，global=全局）",
     "type": "string",

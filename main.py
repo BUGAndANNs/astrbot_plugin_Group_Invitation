@@ -1,7 +1,9 @@
 from astrbot.api.event import filter, AstrMessageEvent, MessageEventResult
 from astrbot.api.star import Context, Star, register
 from astrbot.api import logger, AstrBotConfig
+import base64
 import json
+import mimetypes
 import os
 from datetime import datetime, timedelta
 import astrbot.api.message_components as Comp
@@ -325,39 +327,60 @@ class InviteQueryPlugin(Star):
         except Exception:
             return self.invite_data
 
+    def _theme_background_css(self) -> str:
+        """按配置返回渐变背景 CSS。"""
+        themes = {
+            "aurora": "linear-gradient(135deg,#667eea 0%,#764ba2 52%,#f093fb 100%)",
+            "ocean": "linear-gradient(135deg,#2193b0 0%,#6dd5ed 100%)",
+            "sunset": "linear-gradient(135deg,#ff7e5f 0%,#feb47b 100%)",
+            "forest": "linear-gradient(135deg,#11998e 0%,#38ef7d 100%)",
+            "classic": "linear-gradient(120deg,#fdf6ee 0%,#dbe9fa 100%)",
+        }
+        try:
+            theme = str(self.config.get("card_theme", "aurora") or "aurora").strip().lower()
+        except Exception:
+            theme = "aurora"
+        return f"background:{themes.get(theme, themes['aurora'])};"
+
+    def get_background_css(self) -> str:
+        """优先使用自定义背景图（base64 data URI），否则使用渐变主题。
+
+        用 data URI 而不是 file:// 路径：无头浏览器沙箱里 file:// 经常加载失败，
+        失败后整张图就变成白底；data URI 也不受中文/空格路径影响。
+        """
+        path = self.get_random_bgimg_path()
+        if path:
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read()
+                mime = mimetypes.guess_type(path)[0] or "image/png"
+                uri = f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+                return (
+                    f"background-image:url('{uri}');"
+                    "background-size:cover;"
+                    "background-repeat:no-repeat;"
+                    "background-position:center center;"
+                )
+            except Exception as e:
+                logger.debug(f'[invite debug] 背景图读取失败，回退渐变: {e}')
+        return self._theme_background_css()
+
     async def try_render_html(self, event, html_body, data, fallback_text):
-        """尝试用 AstrBot 图片渲染接口(html_render)输出，支持随机本地背景且卡片全填充，失败则返回文本。"""
+        """尝试用 AstrBot 图片渲染接口(html_render)输出，失败则返回文本。"""
         if not self.config.get("enable_image_render", False):
             yield event.plain_result(fallback_text)
             return
-        bgimg_path = self.get_random_bgimg_path()
-        if bgimg_path:
-            safe_img_path = bgimg_path.replace(os.sep, '/')
-            # 保证兼容 windows 路径+file://协议
-            if not safe_img_path.startswith("file:///"):
-                if safe_img_path.startswith("/"):
-                    safe_img_path = "file://" + safe_img_path
-                else:
-                    safe_img_path = "file:///" + safe_img_path
-            bgimg_css = (
-                f"background-image:url('{safe_img_path}');"
-                "background-size:cover;"
-                "background-repeat:no-repeat;"
-                "background-position:center center;"
-                "min-width:410px;max-width:560px;min-height:230px;"
-                "box-sizing:border-box;border-radius:20px;"
-                "box-shadow:0 4px 32px #42545c44;"
-                "overflow:hidden;padding:0;"
-            )
-        else:
-            bgimg_css = (
-                "background:linear-gradient(120deg,#fdf6ee 0%,#dbe9fa 100%);"
-                "min-width:410px;max-width:560px;min-height:230px;"
-                "box-sizing:border-box;border-radius:20px;"
-                "box-shadow:0 4px 32px #42545c44;"
-                "overflow:hidden;padding:0;"
-            )
-        html_body = html_body.replace("background:__BG__;", bgimg_css)
+        bg_css = self.get_background_css()
+        frame_css = (
+            bg_css
+            + "min-width:410px;max-width:560px;min-height:230px;"
+            "box-sizing:border-box;border-radius:20px;"
+            "box-shadow:0 6px 28px #1b2a4a33;"
+            "overflow:hidden;padding:0;"
+        )
+        html_body = html_body.replace("background:__BG__;", frame_css)
+        # 页面底色与卡片一致，避免截图四周出现白边
+        html_body = f"<style>html,body{{margin:0;padding:0;{bg_css}}}</style>\n{html_body}"
         try:
             url = await self.html_render(html_body, data, return_url=True)
             yield event.image_result(url)
@@ -612,7 +635,7 @@ class InviteQueryPlugin(Star):
         # 新美观卡片布局
         html_body = f"""
 <div style='background:__BG__;'>
-  <div style='background:rgba(255,255,255,0.82);backdrop-filter: blur(7.2px);margin:18px 18px 14px 18px;padding:22px 22px 10px 20px;border-radius:15px;box-shadow:0 1.5px 8.5px #58ace266;'>
+  <div style='background:rgba(255,255,255,0.74);backdrop-filter: blur(7.2px);margin:18px 18px 14px 18px;padding:22px 22px 10px 20px;border-radius:15px;box-shadow:0 1.5px 8.5px #58ace266;'>
     <div style='display:flex;align-items:flex-end;justify-content:space-between;'>
       <div style='font-weight:800;font-size:1.47rem;color:#395db6;text-shadow:0 2px 10px #f4f8ff;margin-bottom:2px;letter-spacing:2px'>邀请统计</div>
       <div style='font-size:0.97rem;color:#888'>{datetime.now().strftime('%Y/%m/%d %H:%M:%S')}</div>
@@ -771,7 +794,7 @@ class InviteQueryPlugin(Star):
         )
         html_body = f"""
 <div style='background:__BG__;'>
-  <div style='background:rgba(255,255,255,0.80);backdrop-filter: blur(6.6px);margin:14px 17px 17px 17px;padding:17px 18px 16px 17px;border-radius:15px;'>
+  <div style='background:rgba(255,255,255,0.72);backdrop-filter: blur(6.6px);margin:14px 17px 17px 17px;padding:17px 18px 16px 17px;border-radius:15px;'>
     <div style='font-weight:800;font-size:1.32rem;color:#30b88d;letter-spacing:1.5px;margin-bottom:2.7px;text-shadow:0 2px 12px #eaffeeab;'>🎉 邀请排行榜 TOP10</div>
     <hr style='border:none;border-top:1.1px solid #c6efe2;margin:6.5px 0 12px 0'>
     <table style='width:100%;font-size:1.05rem;line-height:1.9em;'>
@@ -792,7 +815,7 @@ class InviteQueryPlugin(Star):
         msg_html = msg.replace("\n", "<br>")
         html_body = f"""
 <div style='background:__BG__;'>
-  <div style='background:rgba(255,255,255,0.92);backdrop-filter: blur(5.5px);margin:17px 23px 18px 18px;padding:16px 17px 15px 19px;border-radius:14px;'>
+  <div style='background:rgba(255,255,255,0.80);backdrop-filter: blur(5.5px);margin:17px 23px 18px 18px;padding:16px 17px 15px 19px;border-radius:14px;'>
     <div style='text-align:center;font-weight:bold;color:#f49a1e;font-size:1.38rem;letter-spacing:2px;text-shadow:0 3px 22px #ffe6bf91;'>🎁邀请奖励</div>
     <hr style='border:none;border-top:1px solid #fae5be;margin:9.5px 0 13px 0'>
     <div style='font-size:1.07rem;color:#8d5a19;padding:6px 3px 10px 3px;'>{msg_html}</div>

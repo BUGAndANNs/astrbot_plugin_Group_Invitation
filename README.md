@@ -1,7 +1,7 @@
 # 群邀请统计插件 · astrbot_plugin_Group_Invitation
 
 > 本项目基于 [bvzrays/astrbot_plugin_invitecount](https://github.com/bvzrays/astrbot_plugin_invitecount) 修复而来，遵循原项目 **GNU AGPL-3.0** 许可证。
-> **修改说明（2026-12-18）**：修复了 `/邀请排行` 等界面只显示 QQ 号、不显示群昵称/群名片的问题。
+> **修改说明（2026-12-18）**：修复了 `/邀请排行` 等界面只显示 QQ 号、不显示群昵称/群名片的问题；并修复图片卡片输出近乎白底、自定义背景不生效的问题。
 
 ---
 
@@ -15,6 +15,20 @@
 2. 昵称优先级：**群名片 card > 群昵称 nickname > 备注 remark > 平台用户名**；自动修复 UTF-8 被按 Latin-1 解码产生的乱码昵称。
 3. `/邀请排行` 在渲染前主动同步当前群成员昵称，并对 TOP10 邀请人逐个刷新，写回持久化缓存——已存在的旧数据无需删库也会逐步恢复显示昵称。
 4. 增加内存缓存，避免同一邀请人被重复查询协议端。
+
+---
+
+## 图片卡片为什么发白 / 怎么美化
+
+`enable_image_render: true` 才会以图片输出。原实现默认只铺一层极浅的米白→淡蓝渐变（`#fdf6ee → #dbe9fa`），卡片内层又是 80%~92% 不透明白色，叠加后基本就是白底；另外自定义背景用 `file:///E:/...` 路径传给无头浏览器，中文/空格路径或沙箱限制下经常加载失败，也会退回白底。
+
+v1.1.1 起：
+
+- 背景图改为 **base64 data URI** 内联，不再依赖 `file://`，中文路径也能用；
+- 内置 5 套鲜明渐变主题（`aurora` 蓝紫 / `ocean` 青蓝 / `sunset` 橙粉 / `forest` 青绿 / `classic` 原浅色），默认 `aurora`，在 WebUI 的 `card_theme` 里切换；
+- 卡片内层透明度降到 72%~80%，让底色真正透出来；截图页面本身也铺同色背景，四周不再有白边。
+
+想用自己的图：把 1:1 或横版图片放进 `data/plugin-data/invitecount_images/`，插件会随机选一张铺满卡片；此时 `card_theme` 不生效。
 
 ---
 
@@ -58,6 +72,7 @@
 | `only_stat_valid` | 是否只统计有效邀请 | `false` |
 | `reward_message` | 邀请奖励内容，支持多行 | 暂无奖励… |
 | `enable_image_render` | 是否以图片卡片输出 | `false` |
+| `card_theme` | 卡片配色：`aurora` / `ocean` / `sunset` / `forest` / `classic` | `aurora` |
 | `storage_scope` | `group` / `user` / `global` | `global` |
 
 数据保存在 `data/plugin-data/invitecount.json`（沿用原文件名，升级不丢数据）；自定义背景放 `data/plugin-data/invitecount_images/`。
@@ -66,7 +81,10 @@
 
 ## 开发测试
 
-`py -3 tests/test_nickname.py` 可离线验证昵称多路径解析、旧缓存刷新、排行榜显示与内存缓存，无需启动 AstrBot。
+- `py -3 tests/test_nickname.py`：昵称多路径解析、旧缓存刷新、排行榜显示与内存缓存
+- `py -3 tests/test_card_theme.py`：渐变主题、base64 背景图、卡片 CSS 注入
+
+均无需启动 AstrBot。
 
 ---
 
