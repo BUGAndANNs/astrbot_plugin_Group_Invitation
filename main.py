@@ -45,7 +45,7 @@ def get_legacy_bgimg_folder(context):
     """旧版背景图目录：data/plugin-data/invitecount_images（只读兼容）"""
     return os.path.join(_get_data_root(context), 'plugin-data', 'invitecount_images')
 
-@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.5",
+@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.6",
           repo="https://github.com/BUGAndANNs/astrbot_plugin_Group_Invitation")
 class InviteQueryPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
@@ -461,6 +461,24 @@ class InviteQueryPlugin(Star):
         if not isinstance(data, dict):
             logger.debug("[invite debug] 原始事件不是 dict，跳过")
             return
+
+        # 每条群消息都顺手记下发送者昵称，日积月累形成昵称库。
+        # 这样邀请人日后退群、协议端又查不到资料时，排行依然能显示名字。
+        try:
+            sender = data.get('sender')
+            if isinstance(sender, dict):
+                sid = str(sender.get('user_id') or '')
+                sname = self._extract_member_name(sender)
+                if sid and sname:
+                    self.remember_name(sid, sname)
+            sender_id = str(event.get_sender_id()) if hasattr(event, 'get_sender_id') else ''
+            if sender_id and hasattr(event, 'get_sender_name'):
+                try:
+                    self.remember_name(sender_id, event.get_sender_name())
+                except Exception:
+                    pass
+        except Exception as e:
+            logger.debug(f"[invite debug] 记录发送者昵称失败: {e}")
 
         # 兼容多协议字段名（OneBot v11/v12、Napcat、Lagrange等）
         post_type = data.get('post_type') or data.get('type') or data.get('notice_type')
@@ -924,6 +942,74 @@ class InviteQueryPlugin(Star):
             f"昵称修复完成：成功 {fixed} 人，仍显示 QQ 号 {failed} 人。\n"
             "若仍失败，说明协议端也取不到资料（如已注销/非好友），可手动检查日志。"
         )
+
+    @filter.command("邀请设昵称")
+    async def cmd_set_nickname(self, event: AstrMessageEvent, 目标: str = "", 昵称: str = ""):
+        """管理员手动给 QQ 号绑定昵称，立即写入昵称库并回写所有邀请记录"""
+        if not self._is_group_admin(event):
+            yield event.plain_result("仅群管理员可执行此操作")
+            return
+        uid = ''.join(ch for ch in str(目标) if ch.isdigit())
+        name = str(昵称 or '').strip()
+        if not uid or not name:
+            yield event.plain_result("用法：/邀请设昵称 QQ号 昵称\n例：/邀请设昵称 2083356927 张三")
+            return
+        # 写入持久昵称库与内存缓存
+        self.nickname_cache[uid] = name
+        self.save_nickname_cache()
+        gid = None
+        if hasattr(event, 'get_group_id'):
+            try:
+                gid = event.get_group_id() or None
+            except Exception:
+                gid = None
+        self._name_cache[(str(gid or ""), uid)] = name
+        # 回写所有记录
+        updated = 0
+        for bucket in self._iter_all_buckets():
+            for record in bucket.values():
+                if not isinstance(record, dict):
+                    continue
+                if str(record.get("inviter")) == uid:
+                    record["inviter_name"] = name
+                    updated += 1
+                if str(record.get("nickname")) == uid:
+                    record["nickname"] = name
+                    updated += 1
+        self.save()
+        yield event.plain_result(f"已绑定 {uid} → {name}，回写 {updated} 处记录。排行中会立即显示昵称。")
+
+    @filter.command("邀请诊断")
+    async def cmd_diagnose(self, event: AstrMessageEvent, 目标: str = ""):
+        """查看昵称解析链路的原始返回，用于排查为何只显示 QQ 号"""
+        uid = ''.join(ch for ch in str(目标) if ch.isdigit()) or str(event.get_sender_id())
+        gid = None
+        if hasattr(event, 'get_group_id'):
+            try:
+                gid = event.get_group_id() or None
+            except Exception:
+                gid = None
+        lines = [
+            "====邀请昵称诊断====",
+            f"目标QQ: {uid}",
+            f"群号: {gid}",
+            f"平台: {event.get_platform_name() if hasattr(event, 'get_platform_name') else '?'}",
+            f"事件类: {type(event).__name__}",
+            f"event.bot: {'有' if getattr(event, 'bot', None) is not None else '无'}",
+            f"bot.api: {'有' if getattr(getattr(event, 'bot', None), 'api', None) is not None else '无'}",
+            f"昵称库命中: {self.nickname_cache.get(uid, '无')}",
+        ]
+        for action, params in (
+            ("get_group_member_info", {"group_id": gid, "user_id": uid}),
+            ("get_stranger_info", {"user_id": uid}),
+        ):
+            try:
+                raw = await self._call_bot_api(event, action, **params)
+                lines.append(f"{action}: {str(raw)[:300]}")
+            except Exception as e:
+                lines.append(f"{action}: 异常 {e}")
+        lines.append("若接口返回空/QQ号，说明协议端也取不到资料，请用 /邀请设昵称 手动绑定。")
+        yield event.plain_result("\n".join(lines))
 
     @filter.command("邀请奖励")
     async def cmd_invite_reward(self, event: AstrMessageEvent):
