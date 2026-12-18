@@ -45,7 +45,7 @@ def get_legacy_bgimg_folder(context):
     """旧版背景图目录：data/plugin-data/invitecount_images（只读兼容）"""
     return os.path.join(_get_data_root(context), 'plugin-data', 'invitecount_images')
 
-@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.6",
+@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.7",
           repo="https://github.com/BUGAndANNs/astrbot_plugin_Group_Invitation")
 class InviteQueryPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
@@ -58,6 +58,8 @@ class InviteQueryPlugin(Star):
         self._name_cache: dict[tuple[str, str], str] = {}
         # 持久昵称库：成员退群后群成员接口查不到，仍能从这里显示昵称
         self.nickname_cache: dict[str, str] = self.load_nickname_cache()
+        # 最近通知事件环形缓冲（仅内存），用于 /邀请诊断 排查退群事件是否被捕获
+        self._recent_notices: list[str] = []
 
     async def initialize(self):
         logger.debug(f"[invite] 配置已注入: {dict(self.config or {})}")
@@ -283,6 +285,17 @@ class InviteQueryPlugin(Star):
         if not buckets:
             buckets.append(self.invite_data)
         return buckets
+
+    def _mark_member_leave(self, user_id: str, leave_label: str, time: str) -> int:
+        """跨所有作用域桶标记某成员离群，返回标记的记录数。"""
+        marked = 0
+        for bucket in self._iter_all_buckets():
+            record = bucket.get(str(user_id))
+            if isinstance(record, dict):
+                record["leave_type"] = leave_label
+                record["leave_time"] = time
+                marked += 1
+        return marked
 
     async def sync_all_group_members(self, event, group_id):
         """拉取当前群成员列表，刷新所有作用域桶中已记录用户的昵称。"""
@@ -514,34 +527,54 @@ class InviteQueryPlugin(Star):
         user_id = str(user_id) if user_id is not None else ''
         operator_id = str(operator_id) if operator_id is not None else ''
 
-        # 统一 notice_type 语义
-        notice_type = raw_notice
-        # 常见别名归一化
-        alias_increase = {"group_increase", "member_increase", "group_member_increase", "group_member_increase_event"}
-        alias_decrease = {"group_decrease", "member_decrease", "group_member_decrease", "group_member_decrease_event"}
+        # 统一 notice_type 语义（放宽别名，覆盖 OneBot v11/v12、NapCat、Lagrange、QQ 官方）
+        notice_type = str(raw_notice or "").lower()
+        alias_increase = {"group_increase", "member_increase", "group_member_increase",
+                          "group_member_increase_event", "group_join", "member_join", "group_add", "increase"}
+        alias_decrease = {"group_decrease", "member_decrease", "group_member_decrease",
+                          "group_member_decrease_event", "group_leave", "member_leave", "group_remove", "decrease"}
         if notice_type in alias_increase:
             notice_type = "group_increase"
         elif notice_type in alias_decrease:
             notice_type = "group_decrease"
 
-        # 子类型归一化
-        if sub_type in {"join", "approve", "increase", "pass"}:
+        # 子类型归一化（统一小写）
+        sub_type = str(sub_type or "").lower()
+        if sub_type in {"join", "approve", "increase", "pass", "add", "active"}:
             sub_type = "approve"  # 主动加群/管理员同意
         elif sub_type in {"invite", "invited"}:
             sub_type = "invite"
-        elif sub_type in {"leave", "quit", "exit"}:
+        elif sub_type in {"leave", "quit", "exit", "withdraw", "self_quit", "left"}:
             sub_type = "leave"
-        elif sub_type in {"kick", "kick_me", "ban"}:
+        elif sub_type in {"kick", "kick_me", "ban", "remove", "kicked"}:
             sub_type = "kick"
+        # 关键修复：退群事件若子类型未识别（空值/新协议值），默认按"自己退群"处理，
+        # 否则会落入 else 分支什么都不做，导致退群仍算有效邀请。
+        if notice_type == "group_decrease" and sub_type not in {"leave", "kick"}:
+            logger.debug(f"[invite debug] 未识别减少子类型 {sub_type!r}，按自己退群处理")
+            sub_type = "leave"
 
         logger.debug(
             f"[invite debug] 归一化: post_type={post_type}, notice_type={notice_type}, sub_type={sub_type}, "
             f"group_id={group_id}, user_id={user_id}, operator_id={operator_id}"
         )
+        # 记录最近通知事件用于诊断（仅保留最近 12 条）
+        try:
+            if notice_type in {"group_increase", "group_decrease"}:
+                self._recent_notices.append(
+                    f"{datetime.now().strftime('%H:%M:%S')} {notice_type}/{sub_type} "
+                    f"uid={user_id} op={operator_id} gid={group_id}"
+                )
+                self._recent_notices = self._recent_notices[-12:]
+        except Exception:
+            pass
 
         time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
-        if (post_type == "notice" or post_type == "group_notice") and group_id:
+        # 关键修复：不再强依赖 post_type == "notice"。
+        # 部分协议端/事件里 post_type 缺失或为别名，只要识别出入群/退群就处理。
+        if group_id and (notice_type in {"group_increase", "group_decrease"} or
+                         post_type in {"notice", "group_notice"}):
             if notice_type == "group_increase":
                 # 新成员进群
                 try:
@@ -583,27 +616,14 @@ class InviteQueryPlugin(Star):
                     logger.info(f"[invite debug] 主动/未知方式入群已记: user_id={user_id}, sub_type={sub_type}")
                     self.save()
             elif notice_type == "group_decrease":
-                # 成员退群/被踢
-                ctx_id = self._ctx_id_for(event, group_id, user_id)
-                bucket = self._get_bucket_by_ctx(ctx_id)
-                if sub_type == "leave":
-                    if str(user_id) in bucket:
-                        bucket[str(user_id)]["leave_type"] = "自己退群"
-                        bucket[str(user_id)]["leave_time"] = time
-                        logger.info(f"[invite debug] 成员退群: user_id={user_id}")
-                    else:
-                        logger.debug(f"[invite debug] 退群用户未在记录中: user_id={user_id}")
-                    self.save()
-                elif sub_type == "kick":
-                    if str(user_id) in bucket:
-                        bucket[str(user_id)]["leave_type"] = f"被踢({operator_id})"
-                        bucket[str(user_id)]["leave_time"] = time
-                        logger.info(f"[invite debug] 成员被踢: user_id={user_id}, by {operator_id}")
-                    else:
-                        logger.debug(f"[invite debug] 被踢用户未在记录中: user_id={user_id}")
+                # 成员退群/被踢：跨所有作用域桶查找并标记，避免作用域切换后记录遗漏
+                leave_label = "自己退群" if sub_type == "leave" else f"被踢({operator_id})"
+                marked = self._mark_member_leave(str(user_id), leave_label, time)
+                if marked:
+                    logger.info(f"[invite debug] 成员离群已标记: user_id={user_id}, {leave_label}, 共 {marked} 处")
                     self.save()
                 else:
-                    logger.debug(f"[invite debug] 未识别的减少子类型: sub_type={sub_type}")
+                    logger.debug(f"[invite debug] 退群用户未在记录中: user_id={user_id}（可能入群时未记录）")
         else:
             logger.debug(
                 f"[invite debug] 非 notice 或缺少 group_id，post_type={post_type}, group_id={group_id}"
@@ -1009,7 +1029,29 @@ class InviteQueryPlugin(Star):
             except Exception as e:
                 lines.append(f"{action}: 异常 {e}")
         lines.append("若接口返回空/QQ号，说明协议端也取不到资料，请用 /邀请设昵称 手动绑定。")
+        lines.append("——最近群通知事件（看退群是否被捕获）——")
+        if self._recent_notices:
+            lines.extend(self._recent_notices[-8:])
+        else:
+            lines.append("暂无。让某人退群后再执行本命令查看。")
         yield event.plain_result("\n".join(lines))
+
+    @filter.command("邀请标记退群")
+    async def cmd_mark_leave(self, event: AstrMessageEvent, 目标: str = ""):
+        """管理员手动把某成员标记为已退群，使其不计入有效邀请"""
+        if not self._is_group_admin(event):
+            yield event.plain_result("仅群管理员可执行此操作")
+            return
+        uid = ''.join(ch for ch in str(目标) if ch.isdigit())
+        if not uid:
+            yield event.plain_result("用法：/邀请标记退群 QQ号")
+            return
+        marked = self._mark_member_leave(uid, "手动标记退群", datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+        if marked:
+            self.save()
+            yield event.plain_result(f"已将 {uid} 标记为退群（{marked} 处记录），不再计入有效邀请。")
+        else:
+            yield event.plain_result(f"未找到 {uid} 的邀请记录（可能入群时未被记录）。")
 
     @filter.command("邀请奖励")
     async def cmd_invite_reward(self, event: AstrMessageEvent):
