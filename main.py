@@ -1,7 +1,8 @@
-from astrbot.api.event import filter, AstrMessageEvent, MessageEventResult
+from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.star import Context, Star, register
 from astrbot.api import logger, AstrBotConfig
 import base64
+import html as html_lib
 import json
 import mimetypes
 import os
@@ -9,22 +10,6 @@ from datetime import datetime, timedelta
 import astrbot.api.message_components as Comp
 from astrbot.api.message_components import At
 import random
-
-# 数据持久化，存 data 目录下
-# AstrBot 推荐插件数据存储: data/plugins/data-invitecount/invite_data.json
-# data 目录应取 context.data_dir 保证兼容任何主目录
-DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'data')
-INVITE_DATA_FILE = os.path.join(DATA_DIR, 'invite_data.json')
-
-def load_data():
-    if os.path.exists(INVITE_DATA_FILE):
-        with open(INVITE_DATA_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {}
-
-def save_data(data):
-    with open(INVITE_DATA_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2, default=str)
 
 def get_global_plugin_data_file(context):
     """
@@ -51,7 +36,7 @@ def get_global_plugin_data_file(context):
     os.makedirs(plugin_data_dir, exist_ok=True)
     return os.path.join(plugin_data_dir, 'invitecount.json')
 
-@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "群邀请统计插件（昵称修复版）", "1.1.0",
+@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.2",
           repo="https://github.com/BUGAndANNs/astrbot_plugin_Group_Invitation")
 class InviteQueryPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
@@ -108,6 +93,11 @@ class InviteQueryPlugin(Star):
             return fixed if fixed.strip() else text
         except (UnicodeEncodeError, UnicodeDecodeError):
             return text
+
+    @staticmethod
+    def _e(value) -> str:
+        """HTML 转义，避免群昵称/备注里的尖括号破坏卡片渲染。"""
+        return html_lib.escape("" if value is None else str(value), quote=True)
 
     def _extract_member_name(self, info) -> str | None:
         """从协议端返回的成员信息里取展示名：群名片 > 群昵称 > 备注 > 用户名。"""
@@ -380,7 +370,11 @@ class InviteQueryPlugin(Star):
         )
         html_body = html_body.replace("background:__BG__;", frame_css)
         # 页面底色与卡片一致，避免截图四周出现白边
-        html_body = f"<style>html,body{{margin:0;padding:0;{bg_css}}}</style>\n{html_body}"
+        html_body = (
+            "<style>html,body{margin:0;padding:0;"
+            'font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;'
+            f"{bg_css}}}</style>\n{html_body}"
+        )
         try:
             url = await self.html_render(html_body, data, return_url=True)
             yield event.image_result(url)
@@ -642,11 +636,11 @@ class InviteQueryPlugin(Star):
     </div>
     <hr style='border:none;border-top:1.3px solid #dbe7fe;margin:7.5px 0 13px 0'>
     <table style='width:100%;font-size:1.01rem;line-height:2.18em;color:#333;'>
-        <tr><td style='color:#888;width:75px'>被查用户</td><td style='font-weight:bold'>{name}</td></tr>
-        <tr><td style='color:#888;'>用户QQ</td><td>{user_id}</td></tr>
-        <tr><td style='color:#888;'>邀请人</td><td>{inviter_display}</td></tr>
-        <tr><td style='color:#888;'>进群方式</td><td>{join_type}</td></tr>
-        <tr><td style='color:#888;'>进群时间</td><td>{days_ago}</td></tr>
+        <tr><td style='color:#888;width:75px'>被查用户</td><td style='font-weight:bold'>{self._e(name)}</td></tr>
+        <tr><td style='color:#888;'>用户QQ</td><td>{self._e(user_id)}</td></tr>
+        <tr><td style='color:#888;'>邀请人</td><td>{self._e(inviter_display)}</td></tr>
+        <tr><td style='color:#888;'>进群方式</td><td>{self._e(join_type)}</td></tr>
+        <tr><td style='color:#888;'>进群时间</td><td>{self._e(days_ago)}</td></tr>
         <tr><td style='color:#888;'>累计邀请</td><td>{total_invite} 人</td></tr>
         <tr><td style='color:#888;'>被踢人数</td><td>{kicked} 人</td></tr>
         <tr><td style='color:#888;'>自己退群</td><td>{leave} 人</td></tr>
@@ -660,9 +654,9 @@ class InviteQueryPlugin(Star):
 
     @filter.command("我的邀请")
     async def cmd_my_invite(self, event: AstrMessageEvent):
-        user_id = event.get_sender_id()
-        event.message_str = f"/邀请查询 @{user_id}"  # 伪造at查询自己
-        async for r in self.cmd_invite_query(event):
+        """查询自己的邀请数据（不改写事件消息，避免影响后续处理器）"""
+        user_id = str(event.get_sender_id())
+        async for r in self.cmd_invite_query(event, qq=user_id):
             yield r
 
     @filter.command("邀请排行")
@@ -721,6 +715,9 @@ class InviteQueryPlugin(Star):
         inviter_name_map = {}
         for v in bucket_rank.values():
             inviter = v.get("inviter")
+            # 历史记录里保存过邀请人昵称时先拿出来兜底（邀请人自己通常不在当前桶里）
+            if inviter and v.get("inviter_name") and not inviter_name_map.get(inviter):
+                inviter_name_map[inviter] = v["inviter_name"]
             join_time_str = v.get("join_time")
             # 判断是否在时间窗口内
             in_time = True
@@ -784,8 +781,8 @@ class InviteQueryPlugin(Star):
         rows_html = "".join(
             f"<tr>"
             f"<td style='font-weight:bold;font-size:1.08em;color:{'#f5ad2e' if idx==1 else ('#bebebe' if idx==2 else ('#e3925d' if idx==3 else '#30b88d'))};'>{idx}.</td>"
-            f"<td style='font-weight:bold;color:#204891'>{inviter_name_map.get(uid,uid)}</td>"
-            f"<td style='color:#988;font-size:0.92em'>({uid})</td>"
+            f"<td style='font-weight:bold;color:#204891'>{self._e(inviter_name_map.get(uid,uid))}</td>"
+            f"<td style='color:#988;font-size:0.92em'>({self._e(uid)})</td>"
             f"<td style='padding-left:10px;color:#319c5b'>有效:{tpl[0]}</td>"
             f"<td style='color:#356bb6'>总:{tpl[1]}</td>"
             f"<td style='color:#b85d36'>无效:{tpl[2]}</td>"

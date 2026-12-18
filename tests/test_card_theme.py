@@ -132,6 +132,7 @@ async def main():
         html = captured["html"]
         assert "__BG__" not in html, html
         assert "<style>html,body{margin:0;padding:0;" in html, html
+        assert "Microsoft YaHei" in html, html
         assert "data:image/png;base64," in html, html
         print("[OK] CSS 注入成功，占位符已替换，无白边")
 

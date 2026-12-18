@@ -1,7 +1,7 @@
 name: astrbot_plugin_Group_Invitation
-display_name: 群邀请统计（昵称修复版）
-desc: 群聊邀请统计插件，支持邀请查询、排行、奖励展示、管理员重置，并修复排行榜只显示 QQ 号不显示昵称的问题。
-version: "1.1.1"
+display_name: QQ群邀请统计
+desc: QQ 群邀请统计插件，支持邀请查询、排行、奖励展示、管理员重置，昵称显示与图片卡片渲染已优化。
+version: "1.1.2"
 author: BUGAndANNs
 repo: https://github.com/BUGAndANNs/astrbot_plugin_Group_Invitation
 category: utility

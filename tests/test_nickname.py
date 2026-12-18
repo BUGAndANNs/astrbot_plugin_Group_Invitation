@@ -266,6 +266,18 @@ async def main():
         assert len(event.bot.api.calls) == before
         print("[OK] 内存缓存命中，无重复 API 调用")
 
+        # 5. HTML 转义，避免恶意昵称破坏卡片
+        assert plugin._e("<script>x</script>&'") == "&lt;script&gt;x&lt;/script&gt;&amp;&#x27;"
+        print("[OK] HTML 文本转义")
+
+        # 6. /我的邀请 不改写事件消息
+        event.message_str = "/我的邀请"
+        mine = [out async for out in plugin.cmd_my_invite(event)]
+        assert event.message_str == "/我的邀请", event.message_str
+        mine_text = "\n".join(str(o[1]) for o in mine if o[0] == "plain")
+        assert "99999" in mine_text, mine_text
+        print("[OK] /我的邀请 不污染事件消息")
+
 
 asyncio.run(main())
 print("ALL TESTS PASSED")
