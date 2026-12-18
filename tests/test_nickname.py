@@ -173,6 +173,8 @@ class FakeApi:
             "10002": {"user_id": "10002", "card": "", "nickname": "小红"},
             "10003": {"user_id": "10003", "card": "", "nickname": "老李"},
         }
+        # 已退群成员：群成员接口查不到，但陌生人接口能拿到昵称
+        self.strangers = {"20001": {"user_id": 20001, "nickname": "退群的老王"}}
         self.calls = []
 
     async def call_action(self, action, **params):
@@ -184,6 +186,11 @@ class FakeApi:
             return {"retcode": 0, "data": self.members[uid]}
         if action == "get_group_member_list":
             return {"retcode": 0, "data": list(self.members.values())}
+        if action == "get_stranger_info":
+            uid = str(params.get("user_id"))
+            if uid in self.strangers:
+                return {"retcode": 0, "data": self.strangers[uid]}
+            return {"retcode": 100, "data": None}
         return {"retcode": 100}
 
 
@@ -277,6 +284,36 @@ async def main():
         mine_text = "\n".join(str(o[1]) for o in mine if o[0] == "plain")
         assert "99999" in mine_text, mine_text
         print("[OK] /我的邀请 不污染事件消息")
+
+        # 7. 已退群成员：陌生人接口兜底
+        assert await plugin.try_get_nickname("123456", "20001", event) == "退群的老王"
+        assert any(c[0] == "get_stranger_info" for c in event.bot.api.calls)
+        print("[OK] 已退群成员经陌生人接口取到昵称")
+
+        # 8. 昵称写入持久库，重启后仍可显示（即使接口全部失败）
+        assert plugin.nickname_cache.get("20001") == "退群的老王"
+        plugin2 = plugin_mod.InviteQueryPlugin(ctx, AstrBotConfig({"enable_image_render": False}))
+        event2 = FakeEvent()
+        event2.bot = types.SimpleNamespace(api=types.SimpleNamespace(
+            call_action=lambda *a, **kw: (_ for _ in ()).throw(Exception("接口不可用"))
+        ))
+        # 需要 async 版本
+        class DeadApi:
+            async def call_action(self, *a, **kw):
+                raise Exception("接口不可用")
+        event2.bot = types.SimpleNamespace(api=DeadApi())
+        assert await plugin2.try_get_nickname("123456", "20001", event2) == "退群的老王"
+        print("[OK] 持久昵称库：接口全挂仍显示昵称")
+
+        # 9. /邀请修复昵称 管理员可强制回写 inviter_name
+        plugin.invite_data["aiocqhttp:GLOBAL"]["10002"]["inviter_name"] = "10001"
+        event.message_str = "/邀请修复昵称"
+        event.get_messages = lambda: []
+        # FakeEvent 需 is_admin
+        event.is_admin = lambda: True
+        fixed = [out async for out in plugin.cmd_fix_nicknames(event)]
+        assert plugin.invite_data["aiocqhttp:GLOBAL"]["10002"]["inviter_name"] == "小明", fixed
+        print("[OK] /邀请修复昵称 强制回写邀请人昵称")
 
 
 asyncio.run(main())

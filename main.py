@@ -45,7 +45,7 @@ def get_legacy_bgimg_folder(context):
     """旧版背景图目录：data/plugin-data/invitecount_images（只读兼容）"""
     return os.path.join(_get_data_root(context), 'plugin-data', 'invitecount_images')
 
-@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.4",
+@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.5",
           repo="https://github.com/BUGAndANNs/astrbot_plugin_Group_Invitation")
 class InviteQueryPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
@@ -56,6 +56,8 @@ class InviteQueryPlugin(Star):
         self.invite_data = self.load_data()
         # 群内展示名缓存，避免排行榜对每个邀请人重复调用协议端 API
         self._name_cache: dict[tuple[str, str], str] = {}
+        # 持久昵称库：成员退群后群成员接口查不到，仍能从这里显示昵称
+        self.nickname_cache: dict[str, str] = self.load_nickname_cache()
 
     async def initialize(self):
         logger.debug(f"[invite] 配置已注入: {dict(self.config or {})}")
@@ -90,6 +92,38 @@ class InviteQueryPlugin(Star):
                 json.dump(self.invite_data, f, ensure_ascii=False, indent=2, default=str)
         except Exception as e:
             logger.error(f"保存邀请数据失败：{e}")
+
+    def get_nickname_cache_file(self):
+        return os.path.join(os.path.dirname(self.data_file), 'nickname_cache.json')
+
+    def load_nickname_cache(self):
+        path = self.get_nickname_cache_file()
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    return {str(k): str(v) for k, v in data.items() if str(v) and str(v) != str(k)}
+            except Exception as e:
+                logger.debug(f"[invite debug] 加载昵称库失败: {e}")
+        return {}
+
+    def save_nickname_cache(self):
+        try:
+            with open(self.get_nickname_cache_file(), "w", encoding="utf-8") as f:
+                json.dump(self.nickname_cache, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            logger.debug(f"[invite debug] 保存昵称库失败: {e}")
+
+    def remember_name(self, user_id, name):
+        """把任意来源得到的昵称写入持久昵称库（退群后仍可显示）。"""
+        uid = str(user_id or "")
+        if not uid or not name:
+            return
+        name = self._fix_mojibake(str(name).strip())
+        if name and name != uid and self.nickname_cache.get(uid) != name:
+            self.nickname_cache[uid] = name
+            self.save_nickname_cache()
 
     def get_random_bgimg_path(self):
         """优先查新路径 plugin_data/<plugin_name>/invitecount_images/，兼容旧目录。"""
@@ -163,6 +197,10 @@ class InviteQueryPlugin(Star):
         cache_key = (str(group_id or ""), uid)
         if cache_key in self._name_cache:
             return self._name_cache[cache_key]
+        # 0) 持久昵称库优先（成员已退群时唯一可靠来源）
+        if uid in self.nickname_cache:
+            self._name_cache[cache_key] = self.nickname_cache[uid]
+            return self.nickname_cache[uid]
         name = None
 
         # 1) OneBot v11 / NapCat / Lagrange：优先用事件上的 bot API
@@ -180,7 +218,14 @@ class InviteQueryPlugin(Star):
                         name = self._extract_member_name(member)
                         break
 
-        # 3) 少数 AstrBot 版本/适配器在 Context 上提供了成员接口
+        # 3) 已退群成员：用陌生人资料接口取 QQ 昵称（OneBot v11 / NapCat 支持）
+        if not name:
+            info = await self._call_bot_api(event, "get_stranger_info", user_id=uid)
+            name = self._extract_member_name(info)
+            if name:
+                logger.debug(f"[invite debug] 陌生人接口命中: {uid} -> {name}")
+
+        # 4) 少数 AstrBot 版本/适配器在 Context 上提供了成员接口
         if not name:
             for method in ("get_group_member_info", "get_group_member_list"):
                 fn = getattr(self.context, method, None)
@@ -202,7 +247,7 @@ class InviteQueryPlugin(Star):
                 if name:
                     break
 
-        # 4) 事件自带 sender 信息兜底（必须确认 sender 就是被查询的人，避免张冠李戴）
+        # 5) 事件自带 sender 信息兜底（必须确认 sender 就是被查询的人，避免张冠李戴）
         if not name and event is not None:
             sender = getattr(getattr(event, "message_obj", None), "sender", None)
             sender_id = str(sender.get("user_id") or "") if isinstance(sender, dict) else str(getattr(sender, "user_id", "") or "")
@@ -218,6 +263,7 @@ class InviteQueryPlugin(Star):
 
         if name:
             self._name_cache[cache_key] = name
+            self.remember_name(uid, name)
         logger.debug(f"[invite debug] 解析昵称 uid={uid} -> {name or '(未获取到)'}")
         return name
 
@@ -256,6 +302,8 @@ class InviteQueryPlugin(Star):
             if uid and name:
                 name_map[uid] = name
                 self._name_cache[(str(group_id), uid)] = name
+                # 记入持久昵称库：这些人日后退群，排行依然显示昵称
+                self.remember_name(uid, name)
         if not name_map:
             return
         updated = 0
@@ -828,6 +876,54 @@ class InviteQueryPlugin(Star):
 """
         async for result in self.try_render_html(event, html_body, {}, text):
             yield result
+
+    @filter.command("邀请修复昵称")
+    async def cmd_fix_nicknames(self, event: AstrMessageEvent):
+        """强制刷新邀请榜里仍显示为 QQ 号的昵称（管理员可用）"""
+        if not self._is_group_admin(event):
+            yield event.plain_result("仅群管理员可执行此操作")
+            return
+        gid = None
+        if hasattr(event, 'get_group_id'):
+            try:
+                gid = event.get_group_id() or None
+            except Exception:
+                gid = None
+        if not gid:
+            raw = getattr(event.message_obj, 'raw_message', {})
+            gid = str(raw.get('group_id', None)) if raw else None
+
+        # 先同步当前群成员（覆盖仍在群里的人）
+        await self.sync_all_group_members(event, gid)
+
+        # 收集所有邀请人 ID，逐个强制解析（含陌生人接口，覆盖已退群的人）
+        inviter_ids = set()
+        for bucket in self._iter_all_buckets():
+            for record in bucket.values():
+                if isinstance(record, dict) and record.get("inviter"):
+                    inviter_ids.add(str(record["inviter"]))
+        fixed = 0
+        failed = 0
+        for uid in inviter_ids:
+            # 强制重查：跳过内存缓存
+            self._name_cache.pop((str(gid or ""), uid), None)
+            self.nickname_cache.pop(uid, None)
+            name = await self.fetch_member_name(event, gid, uid)
+            if name and name != uid:
+                for bucket in self._iter_all_buckets():
+                    for record in bucket.values():
+                        if isinstance(record, dict) and str(record.get("inviter")) == uid:
+                            record["inviter_name"] = name
+                            if record.get("nickname") == uid:
+                                record["nickname"] = name
+                fixed += 1
+            else:
+                failed += 1
+        self.save()
+        yield event.plain_result(
+            f"昵称修复完成：成功 {fixed} 人，仍显示 QQ 号 {failed} 人。\n"
+            "若仍失败，说明协议端也取不到资料（如已注销/非好友），可手动检查日志。"
+        )
 
     @filter.command("邀请奖励")
     async def cmd_invite_reward(self, event: AstrMessageEvent):

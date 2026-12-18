@@ -3,7 +3,7 @@
 > 作者：BUGAndANNs（插件 ID：`BUGAndANNs/astrbot_plugin_Group_Invitation`）
 >
 > 本项目基于 [bvzrays/astrbot_plugin_invitecount](https://github.com/bvzrays/astrbot_plugin_invitecount) 修复而来，遵循原项目 **GNU AGPL-3.0** 许可证。
-> **修改说明（2026-12-18）**：修复了 `/邀请排行` 等界面只显示 QQ 号、不显示群昵称/群名片的问题；修复图片卡片输出近乎白底、自定义背景不生效的问题；并做了健壮性与代码清理优化。
+> **修改说明（2026-12-18）**：修复了 `/邀请排行` 等界面只显示 QQ 号、不显示群昵称/群名片的问题（含**已退群成员**）；修复图片卡片输出近乎白底、自定义背景不生效的问题；并做了健壮性与代码清理优化。
 
 ---
 
@@ -16,7 +16,9 @@
 1. 通过事件绑定的平台机器人 API（`event.bot.api.call_action`，OneBot v11 / NapCat / Lagrange 通用）调用 `get_group_member_info`，并兼容群成员列表及 Context 可选接口多级兜底。
 2. 昵称优先级：**群名片 card > 群昵称 nickname > 备注 remark > 平台用户名**；自动修复 UTF-8 被按 Latin-1 解码产生的乱码昵称。
 3. `/邀请排行` 在渲染前主动同步当前群成员昵称，并对 TOP10 邀请人逐个刷新，写回持久化缓存——已存在的旧数据无需删库也会逐步恢复显示昵称。
-4. 增加内存缓存，避免同一邀请人被重复查询协议端。
+4. **已退群成员**：群成员接口查不到时，自动调用 `get_stranger_info`（陌生人资料）取 QQ 昵称；并把所有见过的昵称写入 `nickname_cache.json` 持久昵称库，日后退群、甚至协议端临时故障都能显示昵称。
+5. 增加内存缓存，避免同一邀请人被重复查询协议端。
+6. 新增 `/邀请修复昵称`：管理员执行后强制重查所有邀请人（含已退群者）并回写数据，用于一次性修复历史遗留的 QQ 号。
 
 ---
 
@@ -72,6 +74,7 @@ v1.1.1 起：
 | `/邀请排行 [总\|差\|周\|月\|帮助]` | 邀请排行榜，默认有效邀请 |
 | `/邀请奖励` | 展示 WebUI 配置的奖励说明 |
 | `/邀请重置 [@成员\|QQ]` | 仅管理员可用，重置指定成员数据 |
+| `/邀请修复昵称` | 仅管理员可用，强制重查并回写所有邀请人昵称（含已退群者） |
 | `/全局邀请重置` | 仅管理员可用，清空所有邀请数据 |
 | `/邀请迁移 [group\|user\|global]` | 仅管理员可用，旧版数据迁移 |
 
@@ -88,7 +91,7 @@ v1.1.1 起：
 | `card_theme` | 卡片配色：`aurora` / `ocean` / `sunset` / `forest` / `classic` | `aurora` |
 | `storage_scope` | `group` / `user` / `global` | `global` |
 
-数据保存在 `data/plugin_data/astrbot_plugin_Group_Invitation/invite_data.json`（符合 AstrBot 插件数据目录规范）。从旧版 `data/plugin-data/invitecount.json` 升级时会自动一次性迁移到新路径，旧文件保留不删除，可用于回滚；自定义背景放 `data/plugin_data/astrbot_plugin_Group_Invitation/invitecount_images/`。
+数据保存在 `data/plugin_data/astrbot_plugin_Group_Invitation/invite_data.json`（符合 AstrBot 插件数据目录规范）。从旧版 `data/plugin-data/invitecount.json` 升级时会自动一次性迁移到新路径，旧文件保留不删除，可用于回滚；昵称库在同目录 `nickname_cache.json`；自定义背景放 `data/plugin_data/astrbot_plugin_Group_Invitation/invitecount_images/`。
 
 ---
 
