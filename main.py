@@ -36,7 +36,7 @@ def get_global_plugin_data_file(context):
     os.makedirs(plugin_data_dir, exist_ok=True)
     return os.path.join(plugin_data_dir, 'invitecount.json')
 
-@register("astrbot_plugin_Group_Invitation", "Nanyi", "QQ群邀请统计插件", "1.1.2",
+@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.2",
           repo="https://github.com/BUGAndANNs/astrbot_plugin_Group_Invitation")
 class InviteQueryPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
