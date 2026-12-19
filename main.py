@@ -45,7 +45,7 @@ def get_legacy_bgimg_folder(context):
     """旧版背景图目录：data/plugin-data/invitecount_images（只读兼容）"""
     return os.path.join(_get_data_root(context), 'plugin-data', 'invitecount_images')
 
-@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.7",
+@register("astrbot_plugin_Group_Invitation", "BUGAndANNs", "QQ群邀请统计插件", "1.1.8",
           repo="https://github.com/BUGAndANNs/astrbot_plugin_Group_Invitation")
 class InviteQueryPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
